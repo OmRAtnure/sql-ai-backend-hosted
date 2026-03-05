@@ -39,7 +39,8 @@ const pool = new Pool({
     rejectUnauthorized: false
   }
 });
-
+// set schema immediately
+await pool.query("SET search_path TO public");
 const JWT_SECRET = process.env.JWT_SECRET;
 
 async function getDatabaseSchema(schemaName) {
@@ -517,4 +518,5 @@ const PORT = process.env.PORT ||  3000;
 app.listen(PORT, () => {
   console.log(`Server running on ${PORT}`);
 });
+
 
