@@ -4,7 +4,7 @@ import { Pool } from "pg";
 import cors from "cors";
 import dotenv from "dotenv";
 import jwt from "jsonwebtoken";
-import  authenticate  from "./middleware/authMiddleware.js";
+import authenticate from "./middleware/authMiddleware.js";
 import bcrypt from "bcrypt";
 import Groq from "groq-sdk";
 
@@ -21,14 +21,6 @@ app.use(cors());
 // PostgreSQL connection
 dotenv.config();
 
-// const pool = new Pool({
-//   user: process.env.DB_USER,
-//   host: process.env.DB_HOST,
-//   database: process.env.DB_NAME,
-//   password: process.env.DB_PASSWORD,
-//   port: process.env.DB_PORT,
-// });
-
 const pool = new Pool({
   user: process.env.DB_USER,
   host: process.env.DB_HOST,
@@ -39,8 +31,10 @@ const pool = new Pool({
     rejectUnauthorized: false
   }
 });
+
 // set schema immediately
 await pool.query("SET search_path TO public");
+
 const JWT_SECRET = process.env.JWT_SECRET;
 
 async function getDatabaseSchema(schemaName) {
@@ -52,7 +46,6 @@ async function getDatabaseSchema(schemaName) {
   `);
 
   const rows = result.rows;
-
   const grouped = {};
 
   rows.forEach(row => {
@@ -74,139 +67,12 @@ async function getDatabaseSchema(schemaName) {
   return schemaString.trim();
 }
 
-// Function to call local Ollama
-// async function generateSQL(userInput, schemaName) {
-//   const schema = await getDatabaseSchema(schemaName);
-//   console.log("Database Schema:\n", schema);
-//   const response = await axios.post(
-//     "http://localhost:11434/api/generate",
-//     {
-//       model: "llama3:latest",
-//       formats: ["json"],
-//       prompt: `
-// You are a PostgreSQL query engine.
-
-// Your job is to convert English instructions into VALID PostgreSQL SQL.
-
-// You MUST return ONLY valid JSON.
-// Do NOT return markdown.
-// Do NOT explain anything outside JSON.
-
-// -------------------------------------
-// DATABASE SCHEMA:
-// ${schema}
-
-// -------------------------------------
-// ALLOWED OPERATIONS:
-// - CREATE TABLE
-// - INSERT INTO
-// - SELECT
-// - UPDATE
-// - DELETE
-// - DROP TABLE
-
-// -------------------------------------
-// STRICT RULES:
-
-// 1. If the request is incomplete (e.g., CREATE TABLE without columns),
-//    return:
-
-// {
-//   "runnable": false,
-//   "message": "Explain what information is missing."
-// }
-
-// 2. If columns are mentioned but no data types are provided,
-//    intelligently assign appropriate PostgreSQL data types:
-//    - id → INT
-//    - name → TEXT
-//    - marks → INT
-//    - date → DATE
-//    - price → NUMERIC
-
-// 3. Do NOT invent columns that are not mentioned or not in schema.
-
-// 4. Do NOT generate:
-//    - DROP DATABASE
-//    - ALTER SYSTEM
-//    - GRANT
-//    - REVOKE
-
-// 5. If referencing an existing table, use only columns that exist in schema.
-
-// 6. Always generate complete SQL statements ending with semicolon.
-
-// 7.Interprate what doe user want do properly and genearte query acording to their intent.
-
-// -------------------------------------
-
-// If request is valid, return:
-
-// {
-//   "runnable": true,
-//   "sql": "VALID POSTGRESQL SQL HERE"
-// }
-
-// -------------------------------------
-
-// User Input:
-// ${userInput}
-// `,
-//       stream: false,
-//     }
-//   );
-
-//   let raw = response.data.response.trim();
-
-//   // Extract JSON between first { and last }
-// const firstBrace = raw.indexOf("{");
-// const lastBrace = raw.lastIndexOf("}");
-
-// if (firstBrace !== -1 && lastBrace !== -1) {
-//   raw = raw.substring(firstBrace, lastBrace + 1);
-// }
-
-//   try {
-//     return JSON.parse(raw);
-//   } catch (err) {
-//     console.error("JSON Parse Error:", raw);
-//     return {
-//       runnable: false,
-//       message: "AI returned invalid JSON format."
-//     };
-//   }
-// }
-
-
-
-// app.post("/query", async (req, res) => {
-//   const { text } = req.body;
-//   console.log("Received query request:", text);
-//   const result = await generateSQL(text);
-
-//   if (!result.runnable) {
-//     return res.json({
-//       message: result.message
-//     });
-//   }
-
-//   const sql = result.sql;
-//   const dbResult = await pool.query(sql);
-//   console.log("Executed SQL:", sql);
-//   return res.json({
-//     generatedSQL: sql,
-//     data: dbResult.rows || [],
-//     message: "Query executed successfully"
-//   });
-// });
-
 async function generateSQL(userInput, schemaName) {
   const schema = await getDatabaseSchema(schemaName);
   console.log("Database Schema:\n", schema);
 
   const response = await groq.chat.completions.create({
     model: "llama-3.3-70b-versatile",
-    // model: "qwen/qwen3-32b",
     temperature: 0,
     messages: [
       {
@@ -273,11 +139,6 @@ STRICT RULES:
    - Do NOT use spaces in column names.
    - Convert column names to lowercase.
    - Replace spaces with underscores (_).
-   - Example:
-       "Student Name" → student_name
-       "Phone Number" → phone_number
-       "Adress" → address
-
 
 -------------------------------------
 
@@ -299,7 +160,6 @@ ${userInput}
 
   let raw = response.choices[0].message.content.trim();
 
-  // Extract JSON between first { and last }
   const firstBrace = raw.indexOf("{");
   const lastBrace = raw.lastIndexOf("}");
 
@@ -320,41 +180,49 @@ ${userInput}
 
 app.post("/query", authenticate, async (req, res) => {
   const userSchema = req.user.schema;
+
   try {
     const { text } = req.body;
     console.log("Received query request:", text);
-    
+
     const result = await generateSQL(text, userSchema);
-    
-    // If AI says not runnable
+
     if (!result.runnable) {
       return res.json({
         message: result.message,
         schemaChanged: false
       });
     }
-    
+
     const sql = result.sql;
     console.log("Generated SQL:", sql);
-    await pool.query(`SET search_path TO ${userSchema}`);
-    const dbResult = await pool.query(sql);
-    console.log("Executed SQL:", sql);
 
-    //Detect schema changes
-    const lowerSQL = sql.toLowerCase().trim();
+    const client = await pool.connect();
 
-    const schemaChanged =
-      lowerSQL.startsWith("create table") ||
-      lowerSQL.startsWith("drop table") ||
-      lowerSQL.startsWith("alter table");
+    try {
+      await client.query(`SET search_path TO ${userSchema}`);
+      const dbResult = await client.query(sql);
 
-    return res.json({
-      generatedSQL: sql,
-      runnable: true,
-      data: dbResult.rows || [],
-      message: "Query executed successfully",
-      schemaChanged
-    });
+      console.log("Executed SQL:", sql);
+
+      const lowerSQL = sql.toLowerCase().trim();
+
+      const schemaChanged =
+        lowerSQL.startsWith("create table") ||
+        lowerSQL.startsWith("drop table") ||
+        lowerSQL.startsWith("alter table");
+
+      return res.json({
+        generatedSQL: sql,
+        runnable: true,
+        data: dbResult.rows || [],
+        message: "Query executed successfully",
+        schemaChanged
+      });
+
+    } finally {
+      client.release();
+    }
 
   } catch (err) {
     console.error("QUERY ERROR:", err);
@@ -367,15 +235,17 @@ app.post("/query", authenticate, async (req, res) => {
 });
 
 app.post("/execute", authenticate, async (req, res) => {
-  await pool.query(`SET search_path TO ${req.user.schema}`);
   const sql = req.body.query;
   console.log("Received execute request:", sql);
 
-  try {
-    const result = await pool.query(sql);
+  const client = await pool.connect();
 
-    // Detect schema change
+  try {
+    await client.query(`SET search_path TO ${req.user.schema}`);
+    const result = await client.query(sql);
+
     const lowerSQL = sql.toLowerCase().trim();
+
     const schemaChanged =
       lowerSQL.startsWith("create table") ||
       lowerSQL.startsWith("drop table");
@@ -391,6 +261,9 @@ app.post("/execute", authenticate, async (req, res) => {
     res.status(500).json({
       error: err.message
     });
+
+  } finally {
+    client.release();
   }
 });
 
@@ -410,24 +283,31 @@ app.get("/", (req, res) => {
 
 app.get("/schema", authenticate, async (req, res) => {
   console.log("Fetching schema for user:", req.user);
-  await pool.query(`SET search_path TO ${req.user.schema}`);
+
+  const client = await pool.connect();
+
   try {
-    const result = await pool.query(`
+    await client.query(`SET search_path TO ${req.user.schema}`);
+
+    const result = await client.query(`
       SELECT table_name
       FROM information_schema.tables
       WHERE table_schema = '${req.user.schema}'
       ORDER BY table_name;
     `);
-      console.log("Schema query result:", result.rows);
+
+    console.log("Schema query result:", result.rows);
+
     res.json(result.rows);
+
   } catch (err) {
     console.error("Schema error:", err);
     res.status(500).json({ error: "Failed to fetch schema" });
+
+  } finally {
+    client.release();
   }
 });
-
-
-
 
 app.post("/register", async (req, res) => {
   const { username, password } = req.body;
@@ -468,7 +348,6 @@ app.post("/register", async (req, res) => {
   }
 });
 
-
 app.post("/login", async (req, res) => {
   const { username, password } = req.body;
 
@@ -508,15 +387,8 @@ app.post("/login", async (req, res) => {
   }
 });
 
-
-
-
-
-
-const PORT = process.env.PORT ||  3000;
+const PORT = process.env.PORT || 3000;
 
 app.listen(PORT, () => {
   console.log(`Server running on ${PORT}`);
 });
-
-
