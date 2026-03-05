@@ -310,6 +310,7 @@ app.get("/schema", authenticate, async (req, res) => {
 });
 
 app.post("/register", async (req, res) => {
+  await pool.query("SET search_path TO public");
   const { username, password } = req.body;
 
   try {
@@ -350,6 +351,7 @@ app.post("/register", async (req, res) => {
 
 app.post("/login", async (req, res) => {
   const { username, password } = req.body;
+  await pool.query("SET search_path TO public");
 
   try {
     const result = await pool.query(
@@ -392,3 +394,4 @@ const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`Server running on ${PORT}`);
 });
+
